@@ -26,7 +26,9 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
   /**
    * setMaxAge set the max age for the preflight cachcing
    *
-   * @param  mixed $maxAge max age in seconds
+   * @deprecated The value is not used. Pass the max age to the Rest
+   *             constructor ($controlMaxAge) and read it with getMaxAge().
+   * @param  int $maxAge max age in seconds
    * @return self
    */
   public function setMaxAge( int $maxAge ): self
