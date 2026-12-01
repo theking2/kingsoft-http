@@ -50,6 +50,10 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
   public array|null $query;
   /** @var array|null $payload payload of the request */
   public array|null $payload;
+  /** @var string[]|null $ifMatch entity tags from If-Match, ['*'] for any, null if absent */
+  public ?array $ifMatch;
+  /** @var string[]|null $ifNoneMatch entity tags from If-None-Match, ['*'] for any, null if absent */
+  public ?array $ifNoneMatch;
 
   /**
    * Summary of __construct
@@ -193,7 +197,126 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
     if( !$this->parsePayload() ) {
       return false;
     }
+
+    $this->parseConditionals();
     return true;
+  }
+
+  // #MARK: Conditional requests
+
+  /**
+   * Read the If-Match and If-None-Match headers
+   */
+  private function parseConditionals(): void
+  {
+    $this->ifMatch     = self::parseEntityTags( $_SERVER['HTTP_IF_MATCH'] ?? null );
+    $this->ifNoneMatch = self::parseEntityTags( $_SERVER['HTTP_IF_NONE_MATCH'] ?? null );
+
+    if( $this->ifMatch !== null || $this->ifNoneMatch !== null ) {
+      $this->logger->debug( "Conditionals parsed", [ 'if-match' => $this->ifMatch, 'if-none-match' => $this->ifNoneMatch ] );
+    }
+  }
+
+  /**
+   * Split an If-Match / If-None-Match header into entity tags
+   *
+   * Tags are returned without quotes, weak tags keep their "W/" prefix:
+   * '"a", W/"b"' gives ['a', 'W/b']. Unquoted tags (as sent back by clients
+   * for the unquoted ETags of Response::sendPayload()) are accepted too.
+   *
+   * @return string[]|null null when the header is absent or empty
+   */
+  public static function parseEntityTags( ?string $header ): ?array
+  {
+    if( $header === null || trim( $header ) === '' ) {
+      return null;
+    }
+    if( trim( $header ) === '*' ) {
+      return [ '*' ];
+    }
+    preg_match_all( '/(W\/)?(?:"([^"]*)"|([^\s,"]+))/', $header, $matches, PREG_SET_ORDER );
+    $tags = [];
+    foreach( $matches as $match ) {
+      $opaque = ( $match[2] ?? '' ) !== '' ? $match[2] : ( $match[3] ?? '' );
+      $tags[] = $match[1] . $opaque;
+    }
+    return $tags ?: null;
+  }
+
+  /**
+   * Check whether a list of entity tags matches the current one
+   *
+   * @param string[] $tags tags from the request header
+   * @param ?string $current current tag of the resource, null if it does not exist
+   * @param bool $strong strong comparison (If-Match) or weak (If-None-Match)
+   */
+  private static function entityTagsMatch( array $tags, ?string $current, bool $strong ): bool
+  {
+    if( $current === null ) {
+      return false;
+    }
+    $currentWeak   = str_starts_with( $current, 'W/' );
+    $currentOpaque = $currentWeak ? substr( $current, 2 ) : $current;
+
+    foreach( $tags as $tag ) {
+      if( $tag === '*' ) {
+        return true;
+      }
+      $tagWeak   = str_starts_with( $tag, 'W/' );
+      $tagOpaque = $tagWeak ? substr( $tag, 2 ) : $tag;
+      if( $strong && ( $tagWeak || $currentWeak ) ) {
+        continue;
+      }
+      if( $tagOpaque === $currentOpaque ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Evaluate If-Match and If-None-Match against the current state of the
+   * resource (RFC 9110 §13.2.2). Call it after handleRequest() and before
+   * sending or changing the resource.
+   *
+   * - If-Match does not match: 412 Precondition Failed
+   * - If-None-Match matches: 304 Not Modified for GET and HEAD,
+   *   412 Precondition Failed for other methods
+   *
+   * Side effect: sends the response and exits when a precondition fails.
+   *
+   * @param ?string $currentEtag ETag of the resource as sent by
+   *                             Response::sendPayload(), null if it does not exist
+   */
+  public function checkPreconditions( ?string $currentEtag ): void
+  {
+    $current = $currentEtag === null ? null : ( self::parseEntityTags( $currentEtag )[0] ?? null );
+
+    if( isset( $this->ifMatch ) && !self::entityTagsMatch( $this->ifMatch, $current, true ) ) {
+      $this->logger->info( "If-Match failed", [ 'if-match' => $this->ifMatch, 'etag' => $currentEtag ] );
+      Response::sendStatusCode( StatusCode::PreconditionFailed );
+      Response::sendMessage(
+        StatusCode::toString( StatusCode::PreconditionFailed ),
+        StatusCode::PreconditionFailed,
+        "If-Match does not match the current resource"
+      );
+    }
+
+    if( isset( $this->ifNoneMatch ) && self::entityTagsMatch( $this->ifNoneMatch, $current, false ) ) {
+      if( $this->method === RequestMethod::Get || $this->method === RequestMethod::Head ) {
+        $this->logger->debug( "If-None-Match matched, not modified", [ 'etag' => $currentEtag ] );
+        header( 'ETag: ' . $currentEtag );
+        Response::sendStatusCode( StatusCode::NotModified );
+        exit( 0 );
+      }
+      $this->logger->info( "If-None-Match matched", [ 'if-none-match' => $this->ifNoneMatch, 'etag' => $currentEtag ] );
+      Response::sendStatusCode( StatusCode::PreconditionFailed );
+      Response::sendMessage(
+        StatusCode::toString( StatusCode::PreconditionFailed ),
+        StatusCode::PreconditionFailed,
+        "If-None-Match matches the current resource"
+      );
+    }
   }
 
   /**
