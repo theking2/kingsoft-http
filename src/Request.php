@@ -66,15 +66,35 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
   /**
    * Parse the request method
    */
-  private function parseMethod(): bool
+  protected function parseMethod(): bool
   {
-    $this->method          = RequestMethod::from( $_SERVER["REQUEST_METHOD"] );
+    $requestMethod = $_SERVER["REQUEST_METHOD"] ?? '';
+    $method        = RequestMethod::tryFrom( $requestMethod );
+    if( null === $method ) {
+      // RFC 9110 §15.6.2: 501 for a method the server does not recognize
+      $this->logger->notice( "Method not implemented: " . $requestMethod );
+      Response::sendStatusCode( StatusCode::NotImplemented );
+      Response::sendMessage(
+        StatusCode::toString( StatusCode::NotImplemented ),
+        StatusCode::NotImplemented,
+        "Method {$requestMethod} not implemented"
+      );
+      return false;
+    }
+    $this->method          = $method;
     $requestInfo['method'] = $this->method;
     $this->logger->debug( "Request received", $requestInfo );
 
     if( !$this->isMethodAllowed() ) {
-      $this->logger->notice( "Method not allowed" . $this->method->value, [ 'allowed' => $this->allowedMethods ] );
+      // RFC 9110 §15.5.6: a 405 response MUST include an Allow header
+      $this->logger->notice( "Method not allowed: " . $this->method->value, [ 'allowed' => $this->allowedMethods ] );
+      header( 'Allow: ' . implode( ', ', $this->getAllowedMethods() ) );
       Response::sendStatusCode( StatusCode::MethodNotAllowed );
+      Response::sendMessage(
+        StatusCode::toString( StatusCode::MethodNotAllowed ),
+        StatusCode::MethodNotAllowed,
+        "Method {$this->method->value} not allowed"
+      );
       return false;
     }
     return true;
@@ -184,9 +204,21 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
   /**
    * Check if the requested method is allowed
    */
-  private function isMethodAllowed(): bool
+  protected function isMethodAllowed(): bool
   {
-    return in_array( $this->method->value, explode( ',', $this->allowedMethods ) );
+    return in_array( $this->method->value, $this->getAllowedMethods() );
+  }
+  /**
+   * Get the allowed methods as a list of upper case method names
+   *
+   * @return string[]
+   */
+  public function getAllowedMethods(): array
+  {
+    return array_values( array_filter(
+      array_map( fn( $m ) => strtoupper( trim( $m ) ), explode( ',', $this->allowedMethods ?? '' ) ),
+      fn( $m ) => $m !== ''
+    ) );
   }
   /**
    * Parse the query string and return an array of key=>value pairs
