@@ -19,8 +19,17 @@ abstract readonly class Rest implements RestInterface
   public function __construct(
     readonly Request $request,
     readonly \Psr\Log\LoggerInterface $logger = new \Psr\Log\NullLogger,
-    protected int $controlMaxAge = 86400
+    protected ?int $controlMaxAge = 86400
   ) {
+  }
+
+  /**
+   * Max age in seconds for caching the preflight (OPTIONS) response,
+   * null if no Access-Control-Max-Age header is sent
+   */
+  public function getMaxAge(): ?int
+  {
+    return $this->controlMaxAge;
   }
 
   /**
@@ -55,8 +64,8 @@ abstract readonly class Rest implements RestInterface
   {
     $this->logger->info( "Handle OPTION" );
     header( 'Access-Control-Allow-Headers: Content-Type, Access-Control-Allow-Origen, Access-Control-Request-Method, Origin' );
-    if( isset($this->controlMaxAge) )
-      header( 'Access-Control-Max-Age: ' . $this->controlMaxAge );
+    if( null !== $maxAge = $this->getMaxAge() )
+      header( 'Access-Control-Max-Age: ' . $maxAge );
     Response::sendStatusCode( StatusCode::NoContent );
     exit;
   }

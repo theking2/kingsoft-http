@@ -7,8 +7,14 @@ class RestDummyImplementation implements RestInterface
 {
     public function __construct(
         readonly Request $request,
-        readonly \Psr\Log\LoggerInterface $logger = new \Psr\Log\NullLogger
+        readonly \Psr\Log\LoggerInterface $logger = new \Psr\Log\NullLogger,
+        readonly ?int $maxAge = 86400
     ) {
+    }
+
+    public function getMaxAge(): ?int
+    {
+        return $this->maxAge;
     }
 
     public function delete(): void
@@ -45,8 +51,8 @@ class RestDummyImplementation implements RestInterface
         $this->logger->info( "Handle OPTION" );
         header( 'Access-Control-Allow-Headers: Content-Type, Access-Control-Allow-Origen, Access-Control-Request-Method, Origin' );
     
-        if( isset( $this->maxAge ) )
-          header( 'Access-Control-Max-Age: ' . $this->maxAge );
+        if( null !== $maxAge = $this->getMaxAge() )
+          header( 'Access-Control-Max-Age: ' . $maxAge );
     
         Response::sendStatusCode( StatusCode::NoContent );
         exit;
