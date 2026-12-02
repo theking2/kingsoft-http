@@ -170,7 +170,13 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
    */
   private function parsePayload(): bool
   {
-    $this->payload = json_decode( file_get_contents( 'php://input' ), true );
+    $payload = json_decode( file_get_contents( 'php://input' ), true );
+    // only a JSON object or array is a payload; a scalar body ("5", "\"x\"") is ignored
+    if( $payload !== null && !is_array( $payload ) ) {
+      $this->logger->debug( "Payload ignored, not a JSON object or array", [ 'type' => get_debug_type( $payload ) ] );
+      $payload = null;
+    }
+    $this->payload = $payload;
     if( $this->payload ) {
       $requestInfo['payload'] = json_encode( $this->payload, JSON_UNESCAPED_SLASHES );
       $this->logger->debug( "Payload parsed", $requestInfo );
