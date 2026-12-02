@@ -21,6 +21,9 @@ enum RequestMethod: string
  */
 readonly class Request implements \Psr\Log\LoggerAwareInterface
 {
+  /** Filter operators passed through as the first character of a query value (^ is translated to &) */
+  public const FILTER_OPERATORS = '=!<>&~';
+
   /** @var int $maxAge max age for the OPTIONS request */
   protected int $maxAge;
   /**
@@ -353,7 +356,16 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
   }
   /**
    * Parse the query string and return an array of key=>value pairs
-   * return false if no query string is present
+   *
+   * The first character of a value selects the operator:
+   * * `=` equal, `!` not equal, `<` smaller, `>` greater
+   * * `^` bitwise and (translated to `&`, which separates parameters in a
+   *   URL; an encoded `%26` works too)
+   * * `~` IN, a comma separated list of values
+   * * anything else: like, with `*` as wildcard (translated to `%`)
+   *
+   * Values keep their operator prefix (like gets `*`), e.g. name=>5 gives
+   * [ 'name' => '>5' ] and name=bo* gives [ 'name' => '*bo%' ].
    */
   private function parseParameters( ?string $queryString ): array
   {
@@ -361,7 +373,7 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
     if( !is_null( $queryString ) ) {
       // parse the query string
       foreach( explode( '&', $queryString ) as $param ) {
-        $keyvalue = explode( '=', $param );
+        $keyvalue = explode( '=', $param, 2 ); // a value may start with the = operator
         if( count( $keyvalue ) !== 2 ) {
           Response::sendStatusCode( StatusCode::BadRequest );
           Response::sendMessage(
@@ -371,7 +383,10 @@ readonly class Request implements \Psr\Log\LoggerAwareInterface
         }
 
         $keyvalue[1] = urldecode( $keyvalue[1] );
-        if( false !== strpos( "!><", substr( $keyvalue[1], 0, 1 ) ) ) { // special selects
+        $operator    = substr( $keyvalue[1], 0, 1 );
+        if( $operator === '^' ) { // bitwise and, & cannot be used unencoded in a URL
+          $result[ $keyvalue[0] ] = '&' . substr( $keyvalue[1], 1 );
+        } elseif( $operator !== '' && false !== strpos( self::FILTER_OPERATORS, $operator ) ) { // special selects
           $result[ $keyvalue[0] ] = $keyvalue[1];
         } else {
           $result[ $keyvalue[0] ] = '*' . str_replace( '*', '%', $keyvalue[1] ); // use the like operator
